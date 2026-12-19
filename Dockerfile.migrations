@@ -1,0 +1,3 @@
+# Database migrations (Flyway). Published as chat-archive-backend-migrations:<tag>; ferraglia runs it before the app.
+FROM flyway/flyway:11-alpine
+COPY migrations /flyway/sql
