@@ -12,6 +12,9 @@ def load(env=None):
         # Zitadel: issuer and the API application (client id, secret, project id) written by stacks/auth/config.py
         "OIDC_ISSUER": e.get("CA_OIDC_ISSUER", "").rstrip("/"),
         "API_CLIENT_FILE": e.get("CA_API_CLIENT_FILE", "/run/api/client.json"),
+        # the device container: media download on demand (POST /media, same bearer as the ingest)
+        "DEVICE_URL": e.get("CA_DEVICE_URL", "http://device:8090").rstrip("/"),
+        "MAX_MEDIA_BYTES": int(e.get("CA_MAX_MEDIA_BYTES", str(64 * 1024 * 1024))),
         # optional Home Assistant webhook for alarms (device logged out); empty = off
         "HA_WEBHOOK_BASE": e.get("CA_HA_WEBHOOK_BASE", ""),
         "HA_WEBHOOK_ID": e.get("CA_HA_WEBHOOK_ID", ""),

@@ -12,9 +12,11 @@ import json
 import logging
 import sys
 import time
+import urllib.error
+import urllib.request
 from datetime import UTC, datetime
 
-from flask import Flask, g, jsonify, request
+from flask import Flask, Response, g, jsonify, request
 
 from . import auth, db, notify, store
 from . import config as config_mod
@@ -201,6 +203,45 @@ def create_app(cfg=None):
         if not row:
             return jsonify(error="not_found"), 404
         return jsonify(row)
+
+    @app.get("/api/v1/messages/<int:mid>/media")
+    def api_media(mid):
+        """The decrypted file of a message, fetched now through the device (WhatsApp renews expired links with
+        updateMediaMessage). One message per request, never in bulk; nothing is stored yet (next phase: encrypted copy
+        on the media share)."""
+        with db.tx() as cur:
+            cur.execute("""SELECT m.raw, md.mime, md.kind, md.size FROM message m JOIN media md ON md.message_id = m.id
+                           WHERE m.id = %s AND md.media_key IS NOT NULL AND md.direct_path IS NOT NULL""", (mid,))
+            row = cur.fetchone()
+        if not row:
+            results(0)
+            return jsonify(error="no_media"), 404
+        if row["size"] and row["size"] > cfg["MAX_MEDIA_BYTES"]:
+            results(0)
+            return jsonify(error="too_big"), 413
+        req = urllib.request.Request(f"{cfg['DEVICE_URL']}/media", data=json.dumps(row["raw"]).encode(), method="POST",
+                                     headers={"Authorization": f"Bearer {cfg['INGEST_TOKEN']}",
+                                              "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:  # noqa: S310 - fixed internal URL
+                data = r.read(cfg["MAX_MEDIA_BYTES"] + 1)
+        except urllib.error.HTTPError as e:
+            code = {503: "device_not_connected", 429: "device_busy"}.get(e.code, "download_failed")
+            with db.tx() as cur:
+                cur.execute("UPDATE media SET fetch_error = %s WHERE message_id = %s", (code, mid))
+            results(0)
+            return jsonify(error=code), 503 if e.code in (503, 429) else 502
+        except (urllib.error.URLError, OSError):
+            results(0)
+            return jsonify(error="device_unreachable"), 503
+        if len(data) > cfg["MAX_MEDIA_BYTES"]:
+            results(0)
+            return jsonify(error="too_big"), 413
+        with db.tx() as cur:
+            cur.execute("UPDATE media SET fetch_error = NULL WHERE message_id = %s", (mid,))
+        results(1)
+        return Response(data, mimetype=(row["mime"] or "application/octet-stream").split(";")[0].strip(),
+                        headers={"Content-Disposition": f'attachment; filename="{mid}.{row["kind"]}"'})
 
     @app.get("/api/v1/contacts")
     def api_contacts():

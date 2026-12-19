@@ -127,3 +127,53 @@ def test_unresolved_lids(internal):
     internal.post("/internal/ingest", json={"kind": "lid-mappings", "mapping_source": "lid_store",
                                             "items": [{"lid": FRIEND_LID, "pn": FRIEND_PN}]})
     assert internal.get("/internal/unresolved-lids").json == {"lids": ["222@lid", "333@lid"]}
+
+
+class FakeDevice:
+    """The device's media endpoint: returns fixed bytes, or an error status."""
+
+    def __init__(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        outer = self
+        self.status, self.calls = 200, []
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                outer.calls.append((self.path, self.headers.get("Authorization"), body))
+                payload = b"OggS-fake-voice" if outer.status == 200 else b'{"error":"x"}'
+                self.send_response(outer.status)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.srv.server_port}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+
+def test_media_on_demand(app, public):
+    dev = FakeDevice()
+    app.config["CA"]["DEVICE_URL"] = dev.url
+    voice = {"key": {"remoteJid": FRIEND_PN, "id": "V1"}, "messageTimestamp": "1760000000",
+             "message": {"audioMessage": {"ptt": True, "seconds": 3, "mimetype": "audio/ogg; codecs=opus",
+                                          "mediaKey": "a2V5", "directPath": "/p", "fileLength": "15"}}}
+    with db.tx() as cur:
+        store.add_messages(cur, [voice, wa(FRIEND_PN, "T1")], "live")
+    r = public.get("/api/v1/messages/1/media", headers=GOOD)
+    assert r.status_code == 200 and r.data == b"OggS-fake-voice" and r.mimetype == "audio/ogg"
+    path, auth_header, body = dev.calls[0]
+    assert path == "/media" and auth_header == "Bearer " + "I" * 40 and b'"V1"' in body
+    assert public.get("/api/v1/messages/2/media", headers=GOOD).status_code == 404
+    dev.status = 503
+    r = public.get("/api/v1/messages/1/media", headers=GOOD)
+    assert r.status_code == 503 and r.json["error"] == "device_not_connected"
+    with db.tx() as cur:
+        cur.execute("SELECT fetch_error FROM media WHERE message_id = 1")
+        assert cur.fetchone()["fetch_error"] == "device_not_connected"
+    assert public.get("/api/v1/messages/1/media").status_code == 401
+    dev.srv.shutdown()

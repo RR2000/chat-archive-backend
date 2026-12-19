@@ -52,8 +52,8 @@ messages under the phone jid and the other side under a lid. Here:
 ## Voice notes and media
 
 No transcription. Each media message stores its reference (`media`: kind, mime, size, seconds, ptt, media key, direct
-path, url, file hashes), enough to download and decrypt it later through the device when asked. `media.transcript` is
-filled only on request. Storing decrypted copies on the Unraid share (dedup by hash, encrypted per file) is the next
+path, url, file hashes), enough to download and decrypt it later through the device when asked
+(`GET /api/v1/messages/<id>/media`, `CA_DEVICE_URL`). `media.transcript` is filled only on request. Storing decrypted copies on the Unraid share (dedup by hash, encrypted per file) is the next
 phase.
 
 ## API (read only)
@@ -68,6 +68,7 @@ application `chat-archive-api` / `chat-archive-dev-api`, file `CA_API_CLIENT_FIL
 | `GET /api/v1/chats/<jid>/messages?before=&after=&limit=&offset=` | messages of a chat (a lid gives the merged chat) |
 | `GET /api/v1/search?q=&chat=&limit=` | full-text search, Italian (`websearch_to_tsquery('italian', q)`) |
 | `GET /api/v1/messages/<id>` | one message with its media metadata |
+| `GET /api/v1/messages/<id>/media` | the decrypted file, fetched now through the device (one per request, never in bulk) |
 | `GET /api/v1/contacts?q=` | people (one row per person, all its raw jids) |
 | `GET /health` | no token: database and device state only |
 
