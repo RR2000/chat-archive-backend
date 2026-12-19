@@ -216,6 +216,8 @@ async function connect() {
         return;
       }
       await setState("closed");
+      // a pairing code expires with the connection: ask a new one on the next QR event
+      if (!auth.creds.registered) pairingAsked = false;
       setTimeout(() => connect().catch((e) => log(`connect failed (${e.message})`)), code === 515 ? 1000 : 15000);
     }
   });
