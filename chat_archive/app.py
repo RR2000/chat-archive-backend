@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 
 from flask import Flask, Response, g, jsonify, request
 
-from . import auth, db, media, mediastore, notify, store
+from . import auth, db, media, mediastore, notify, reupload, store
 from . import config as config_mod
 
 log = logging.getLogger("chat_archive")
@@ -213,10 +213,13 @@ def create_app(cfg=None):
 
     @app.get("/api/v1/messages/<int:mid>/media")
     def api_media(mid):
-        """The decrypted file of a message, fetched now through the device (WhatsApp renews expired links with
-        updateMediaMessage). One message per request, never in bulk; with CA_MEDIA_STORE=on-fetch the bytes are also
-        kept as an encrypted copy on the media share, which is served first next time. Its link is the
-        "url" of the media in every message the API returns."""
+        """The decrypted file of a message, fetched now through the device. One message per request, never in bulk;
+        with CA_MEDIA_STORE=on-fetch the bytes are also kept as an encrypted copy on the media share, which is served
+        first next time. Its link is the "url" of the media in every message the API returns.
+
+        A link WhatsApp no longer serves answers 410 "expired" and the message joins the queue of the re-upload batch
+        (chat_archive/reupload.py). With ?reupload=1 the phone is asked now to upload it again (a "Finished syncing"
+        notification on the phone), at most CA_REUPLOAD_API_PER_HOUR an hour, else 429 "reupload_rate_limited"."""
         with db.tx() as cur:
             cur.execute("""SELECT m.raw, md.mime, md.kind, md.size, md.stored_path FROM message m
                            JOIN media md ON md.message_id = m.id
@@ -241,13 +244,33 @@ def create_app(cfg=None):
             results(0)
             return jsonify(error="too_big"), 413
         try:
-            data = media.fetch(cfg, row["raw"])
+            try:
+                data = media.fetch(cfg, row["raw"])
+            except media.FetchError as e:
+                if e.code != "expired":
+                    raise
+                with db.tx() as cur:
+                    reupload.queue(cur, mid)
+                if request.args.get("reupload") != "1":
+                    results(0)
+                    return jsonify(error="expired", reupload="queued for the night batch; ?reupload=1 asks the phone "
+                                   f"now (at most {cfg['REUPLOAD_API_PER_HOUR']} an hour)"), 410
+                try:
+                    raw = reupload.single(cfg, mid, row["raw"])
+                except reupload.RateLimited:
+                    results(0)
+                    return jsonify(error="reupload_rate_limited"), 429
+                if raw is None:
+                    results(0)
+                    return jsonify(error="media_gone"), 410
+                data = media.fetch(cfg, raw)
         except media.FetchError as e:
-            if e.from_device:
+            if e.from_device and e.code != "expired":
                 with db.tx() as cur:
                     cur.execute("UPDATE media SET fetch_error = %s WHERE message_id = %s", (e.code, mid))
             results(0)
-            return jsonify(error=e.code), 413 if e.code == "too_big" else 503 if e.transient else 502
+            return jsonify(error=e.code), (413 if e.code == "too_big" else 410 if e.code == "expired"
+                                           else 503 if e.transient else 502)
         with db.tx() as cur:
             cur.execute("UPDATE media SET fetch_error = NULL WHERE message_id = %s", (mid,))
         mediastore.keep(cfg, mid, data)

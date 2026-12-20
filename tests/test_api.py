@@ -130,13 +130,18 @@ def test_unresolved_lids(internal):
 
 
 class FakeDevice:
-    """The device's media endpoint: returns fixed bytes, or an error status."""
+    """The device: POST /media returns fixed bytes, or an error status (a message whose directPath starts with
+    /renewed is always served: its link came from a re-upload); POST /reupload answers each message with
+    reupload_answer(message) (default: a new link)."""
 
     def __init__(self):
+        import json
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         outer = self
-        self.status, self.calls = 200, []
+        self.status, self.calls, self.reupload_status = 200, [], 200
+        self.reupload_answer = lambda m: {"ok": True, "directPath": f"/renewed/{m['key']['id']}?oe=7FFFFFFF",
+                                          "url": None}
 
         class H(BaseHTTPRequestHandler):
             def log_message(self, *a):
@@ -145,8 +150,17 @@ class FakeDevice:
             def do_POST(self):
                 body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
                 outer.calls.append((self.path, self.headers.get("Authorization"), body))
-                payload = b"OggS-fake-voice" if outer.status == 200 else b'{"error":"x"}'
-                self.send_response(outer.status)
+                if self.path == "/reupload":
+                    req = json.loads(body)
+                    payload = json.dumps({"results": [outer.reupload_answer(m) for m in req["messages"]]}).encode()
+                    self.send_response(outer.reupload_status)
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
+                status = 200 if b'"directPath": "/renewed/' in body else outer.status
+                payload = b"OggS-fake-voice" if status == 200 else b'{"error":"x"}'
+                self.send_response(status)
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
                 self.wfile.write(payload)

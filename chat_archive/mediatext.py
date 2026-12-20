@@ -12,6 +12,11 @@ Queue: media of kind audio/image with a download reference and no text yet, from
 newest first, one at a time. So a live voice note goes next, and the backfill of older messages follows slowly (a pause
 of CA_TEXT_PAUSE_SECONDS after each message older than CA_TEXT_LIVE_SECONDS).
 
+The worker never asks the phone to upload a file again: a message whose link expired (its date says so, or WhatsApp's
+media server no longer has it) goes to the queue of the re-upload batch (chat_archive/reupload.py) and the worker moves
+on; after the batch renewed its link, the worker takes it like any other. The night batch itself runs inside this loop
+(CA_REUPLOAD_AT).
+
 The desktop PC is often asleep or off: when the gateway does not answer, answers 5xx/429 (the desktop hook answers 503
 "the home model is off") or times out, nothing is counted against the message and the worker waits
 CA_TEXT_RETRY_SECONDS before asking again, never in a loop, and never wakes the PC. A message that fails by itself (the
@@ -51,7 +56,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from . import config as config_mod
-from . import db, media, mediastore
+from . import db, media, mediastore, reupload
 
 log = logging.getLogger("chat_archive.mediatext")
 HEARTBEAT = os.environ.get("CA_TEXT_HEARTBEAT", "/tmp/mediatext.alive")  # noqa: S108 - tmpfs of the container
@@ -65,10 +70,10 @@ VISION_PROMPT = (
 
 TODO = """
     SELECT m.id, m.raw, m.ts, m.chat_jid, extract(epoch FROM now() - m.ts)::int AS age, md.kind, md.mime, md.size,
-           md.seconds, md.text_attempts
+           md.seconds, md.text_attempts, md.direct_path
     FROM media md JOIN message m ON m.id = md.message_id
     WHERE (md.text IS NULL OR md.text_redo) AND md.kind = ANY(%(kinds)s)
-      AND md.media_key IS NOT NULL AND md.direct_path IS NOT NULL
+      AND md.media_key IS NOT NULL AND md.direct_path IS NOT NULL AND md.reupload_wanted_at IS NULL
       AND md.text_attempts < %(max_attempts)s AND (md.text_next_at IS NULL OR md.text_next_at <= now())
       AND (m.ts > now() - make_interval(days => %(days)s) OR md.text_redo)
       AND (md.kind <> 'audio' OR coalesce(md.seconds, 0) <= %(max_seconds)s)
@@ -372,8 +377,21 @@ def failed(cfg, item, code):
                     (code, attempts, wait, item["id"]))
 
 
+def expired(item, why):
+    """The link of this message no longer works: queued for the re-upload batch, the phone is not asked now."""
+    with db.tx() as cur:
+        reupload.queue(cur, item["id"])
+    log.info("media text: message %s %s: link expired (%s), queued for the re-upload batch, phone not asked",
+             item["id"], item["kind"], why)
+    return "expired", 0
+
+
 def run_once(cfg):
     """Works on the next message. Returns (outcome, seconds to wait before the next call)."""
+    if reupload.due(cfg):
+        # the night batch: the phone uploads the queued files again, all in one go; the worker then takes them
+        reupload.run_batch(cfg, "nightly", beat=beat)
+        return "reupload", 0
     if not cfg["AI_BASE"] or not (cfg["TRANSCRIBE_MODEL"] or cfg["VISION_MODEL"]):
         return "off", 3600
     todo = kinds(cfg)
@@ -381,6 +399,8 @@ def run_once(cfg):
     if not item:
         return "idle", cfg["TEXT_IDLE_SECONDS"]
     pause = cfg["TEXT_PAUSE_SECONDS"] if (item["age"] or 0) > cfg["TEXT_LIVE_SECONDS"] else 0
+    if media.link_expired(item["direct_path"]):
+        return expired(item, "link_date")
     model, names = None, 0
     if item["kind"] == "image":
         # before anything else: a model of the PC that is loaded already, or the image waits (never a swap)
@@ -392,6 +412,8 @@ def run_once(cfg):
     try:
         data = media.fetch(cfg, item["raw"])
     except media.FetchError as e:
+        if e.code == "expired":
+            return expired(item, "media_server")
         if e.transient:
             log.info("media text: device not available (%s), again in %ss", e.code, int(cfg["TEXT_DEVICE_RETRY_SECONDS"]))
             return "device", cfg["TEXT_DEVICE_RETRY_SECONDS"]

@@ -61,7 +61,7 @@ jobs:
           test "$(node -p "require('./node_modules/baileys/package.json').version")" = 7.2.3
           node --input-type=module -e "
             import * as B from 'baileys';
-            const need = ['useMultiFileAuthState','fetchLatestBaileysVersion','Browsers','DisconnectReason','BufferJSON','downloadMediaMessage'];
+            const need = ['useMultiFileAuthState','fetchLatestBaileysVersion','Browsers','DisconnectReason','BufferJSON','downloadMediaMessage','assertMediaContent'];
             const miss = need.filter((k) => !(k in B));
             if (miss.length || typeof (B.default?.default || B.default || B.makeWASocket) !== 'function') { console.error('missing', miss); process.exit(1); }
             console.log('baileys exports ok');"

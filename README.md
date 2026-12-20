@@ -24,8 +24,8 @@ phone ──(WhatsApp multi-device)── device ──POST /internal/*──> b
 - **device** keeps the WhatsApp session (volume `/data/auth`, never exposed, no published port) and forwards what
   Baileys gives: live messages, the history sync, chats, contacts, lid mappings, connection state. A batch the backend
   does not take is spooled on the volume and sent again (the history sync comes once). Port 8090, overlay only: media
-  download on demand (`POST /media` with the stored message; expired links renewed with `updateMediaMessage`), one at a
-  time, never in bulk.
+  download on demand (`POST /media` with the stored message, one at a time; an expired link answers 410, the phone is
+  never asked from here) and `POST /reupload` (asks the phone to upload files again, see "Re-uploads from the phone").
 - **backend** does all the normalization in one place (`chat_archive/normalize.py`, `store.py`); every write is
   idempotent.
 - **Home Assistant** keeps the event contract of the old add-on: with `CA_HA_EVENTS=on` the device fires
@@ -128,6 +128,33 @@ or idle, so the rule is:
 - an image answer slower than `CA_VISION_SLOW_SECONDS` (60) means it waited for something: images stop for
   `CA_VISION_BACKOFF_SECONDS` (1800).
 
+### Re-uploads from the phone (`python -m chat_archive.reupload`)
+
+A file WhatsApp's media server no longer has comes back only if the phone uploads it again (Baileys
+`updateMediaMessage`), and the phone shows a "Finished syncing" notification for **each** request. On 20/12/2026 the text
+worker renewed old links one by one (one notification every ~50 s for hours): so now nothing in the background asks the
+phone. Link lifetime, measured on the archive (2,819 media): the `oe` of every direct path is the message time plus
+29.8-30 days; a younger link can still be gone at the media server, and only the download says so.
+
+- **Queue.** The text worker, the media store backfill and the API put a message whose link expired (by its `oe`, or a
+  404/410 of the media server) in the queue, `media.reupload_wanted_at`, and move on.
+- **Batch.** `python -m chat_archive.reupload` (in the `text` container) asks the phone for the queued files in quick
+  succession, newest first, `CA_REUPLOAD_CONCURRENCY` (4) in flight, at most `CA_REUPLOAD_MAX_ITEMS` (300) files and
+  `CA_REUPLOAD_MAX_MB` (500) per run, and stores the new links (`message.raw` and `media.direct_path`); the text worker
+  then downloads them like any other message. `--limit N`, `--dry-run`, `--status` (queue and last runs).
+  The phone's answers: a new link; "not on the phone" or "cannot decrypt" (gone: out of the queue, `text_error`
+  `media_gone`); anything else stays queued, at most `CA_REUPLOAD_MAX_ATTEMPTS` (3) times. A chunk the phone does not
+  answer at all (off, no network) stops the run and counts nothing.
+- **At night** the text worker runs the batch by itself at `CA_REUPLOAD_AT` (03:30, `CA_TIMEZONE`; `off` = only by hand),
+  within `CA_REUPLOAD_WINDOW_HOURS` (3) of it, once a night, and only after a first run by hand with `asked > 0` (so the
+  first one is watched on the phone).
+- **API.** `GET /api/v1/messages/<id>/media` of an expired file answers 410 `expired` (and queues it);
+  `?reupload=1` asks the phone now for that one message, at most `CA_REUPLOAD_API_PER_HOUR` (10) an hour (429
+  `reupload_rate_limited`).
+
+Every run is a row of `reupload_run` (source, counts, note). The device logs one line per call:
+`reupload (batch|api): N asked to the phone, ...`; nothing else of it talks to the phone about media.
+
 ## API (read only)
 
 Bearer token of Zitadel (project `api`, role `api.read` or `api.write`; checked by introspection with the API
@@ -140,7 +167,7 @@ application `chat-archive-api` / `chat-archive-dev-api`, file `CA_API_CLIENT_FIL
 | `GET /api/v1/chats/<jid>/messages?before=&after=&limit=&offset=` | messages of a chat (a lid gives the merged chat) |
 | `GET /api/v1/search?q=&chat=&limit=` | full-text search, Italian (`websearch_to_tsquery('italian', q)`), message text and media text |
 | `GET /api/v1/messages/<id>` | one message with its media metadata, the media text and the link to the original |
-| `GET /api/v1/messages/<id>/media` | the decrypted file, fetched now through the device (one per request, never in bulk) |
+| `GET /api/v1/messages/<id>/media[?reupload=1]` | the decrypted file, fetched now through the device (one per request, never in bulk); expired: 410, `?reupload=1` asks the phone (10 an hour) |
 | `GET /api/v1/contacts?q=` | people (one row per person, all its raw jids) |
 | `GET /health` | no token: database and device state only |
 
@@ -173,6 +200,10 @@ no prompt), `CA_VISION_MODEL` (`qwen-9b`; list, `name@from-to`; empty = no descr
 `CA_TEXT_MAX_IMAGE_BYTES`. Health: it touches `/tmp/mediatext.alive` at least every 30 s.
 
 Media store (backend and worker): `CA_MEDIA_DIR`, `CA_MEDIA_KEY`, `CA_MEDIA_STORE` (`off` | `on-fetch`).
+
+Re-uploads (backend and worker): `CA_REUPLOAD_AT`, `CA_REUPLOAD_WINDOW_HOURS`, `CA_REUPLOAD_MAX_ITEMS`,
+`CA_REUPLOAD_MAX_MB`, `CA_REUPLOAD_CONCURRENCY`, `CA_REUPLOAD_CHUNK`, `CA_REUPLOAD_MAX_ATTEMPTS`,
+`CA_REUPLOAD_API_PER_HOUR`; device: `CA_REUPLOAD_TIMEOUT_SECONDS` (60, per file).
 
 Device: `CA_BACKEND_URL`, `CA_INGEST_TOKEN`, `CA_DATA_DIR` (`/data`), `CA_PAIRING_FILE` (`/run/pairing/current`,
 tmpfs), `CA_PAIRING_PHONE` (optional: pairing code instead of QR), `CA_HA_URL`, `CA_HA_TOKEN`, `CA_HA_EVENTS`
