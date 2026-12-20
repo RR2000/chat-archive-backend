@@ -77,7 +77,41 @@ note is next, the backfill follows slowly (`CA_TEXT_PAUSE_SECONDS` after each me
 503 "the home model is off") or a timeout counts nothing against the message, and the worker asks again after
 `CA_TEXT_RETRY_SECONDS` (600); it never wakes the PC. A message failing by itself (file gone at WhatsApp, refused by the
 model) gets `text_error` and is retried with a growing wait, at most `CA_TEXT_MAX_ATTEMPTS` times. Logs: message id,
-kind, seconds, number of characters, time taken, error codes; never the text.
+kind, seconds, number of characters, number of names in the prompt, time taken, error codes; never the text, never a
+name.
+
+**Names.** Whisper hears names it does not know as ordinary words (a nickname taken for a noun). Each voice note goes
+with a prompt of names (Whisper's initial prompt, the `prompt` field; LiteLLM passes it on), most important last:
+
+1. the chat's own names: its name (a group's subject, a person's contact name) and the people who wrote in it in the
+   last year, by number of messages (contact name, then push name);
+2. the extra words of `CA_WHISPER_WORDS`: nicknames and spellings the archive does not have, kept outside the repo
+   (OpenBao `kv/ferraglia/chat-archive/<machine>`, written to `text.env` by the deploy). Base64 of UTF-8 text, one
+   name per line or comma separated: `base64 -w0 words.txt`;
+3. the people who write most in the whole archive (last 90 days, cached for an hour).
+
+Each word once, at most `CA_WHISPER_PROMPT_CHARS` (320) characters, then reversed: Whisper keeps only the last ~224
+tokens of a prompt, so if a count is wrong the frequent names go, never the chat's. Measured on the desktop PC with
+synthetic voices and invented nicknames: names the model already writes right stay right; a prompt fixes the spelling
+of names it otherwise turns into common words or foreign names (2 of 4 in one clip, 1 more half way), at +0-1 s per
+note. The prompt only guides the first 30 s of a long note (whisper-server `--carry-initial-prompt` would carry it on,
+with the risk of prompt words showing up in silences: off).
+
+After changing the words, `python -m chat_archive.mediatext redo --days N` (in the `text` container) marks the
+transcripts of the last N days: the worker makes them again after the new messages, the old text stays until then.
+
+**Images never move the GPU.** The desktop PC holds one model at a time (llama-server router, `models-max 1`): asking for
+another one unloads the model somebody is chatting with and makes them wait for two loads. So before each image the
+worker reads `GET /desktop/models` of the gateway (load state of each model of the PC; the client key may read it) and
+describes it only with a model of `CA_VISION_MODEL` that is **already loaded**; otherwise images wait
+`CA_VISION_SKIP_SECONDS` (600) and the voice notes go on (Whisper is on the CPU). The state says loaded or not, not busy
+or idle, so the rule is:
+
+- `qwen-9b` (the default) any time it is loaded: it has four slots, so an image runs next to a chat, never behind it;
+- a model with one slot (`qwen-35b`) only with hours, `name@from-to` in `CA_TIMEZONE` (Europe/Rome), e.g.
+  `CA_VISION_MODEL=qwen-9b,qwen-35b@1-7`: the first loaded one of the list wins;
+- an image answer slower than `CA_VISION_SLOW_SECONDS` (60) means it waited for something: images stop for
+  `CA_VISION_BACKOFF_SECONDS` (1800).
 
 ## API (read only)
 
@@ -116,7 +150,9 @@ device), `CA_OIDC_ISSUER`, `CA_API_CLIENT_FILE`, `CA_HA_WEBHOOK_BASE` + `CA_HA_W
 
 Media text worker: the database and device settings above, plus `CA_AI_BASE` (e.g. `http://ai_gateway:4000/v1`; empty =
 off), `CA_AI_KEY`, `CA_TRANSCRIBE_MODEL` (`whisper`; empty = no transcripts), `CA_TRANSCRIBE_LANGUAGE` (empty = detected;
-`it` is about twice as fast on short notes), `CA_VISION_MODEL` (`qwen-9b`; empty = no descriptions),
+`it` is about twice as fast on short notes), `CA_WHISPER_WORDS` (base64, see "Names"), `CA_WHISPER_PROMPT_CHARS` (320; 0 =
+no prompt), `CA_VISION_MODEL` (`qwen-9b`; list, `name@from-to`; empty = no descriptions), `CA_VISION_SKIP_SECONDS`,
+`CA_VISION_SLOW_SECONDS`, `CA_VISION_BACKOFF_SECONDS`, `CA_TIMEZONE`,
 `CA_TEXT_BACKFILL_DAYS`, `CA_TEXT_LIVE_SECONDS`, `CA_TEXT_PAUSE_SECONDS`, `CA_TEXT_IDLE_SECONDS`,
 `CA_TEXT_RETRY_SECONDS`, `CA_TEXT_DEVICE_RETRY_SECONDS`, `CA_TEXT_MAX_ATTEMPTS`, `CA_TEXT_MAX_AUDIO_SECONDS`,
 `CA_TEXT_MAX_IMAGE_BYTES`. Health: it touches `/tmp/mediatext.alive` at least every 30 s.

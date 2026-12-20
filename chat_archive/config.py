@@ -22,8 +22,21 @@ def load(env=None):
         # speech to text (voice notes and other audio): model of the gateway, empty = off; language "" = detected
         "TRANSCRIBE_MODEL": e.get("CA_TRANSCRIBE_MODEL", "whisper"),
         "TRANSCRIBE_LANGUAGE": e.get("CA_TRANSCRIBE_LANGUAGE", ""),
-        # image descriptions: a model of the gateway that sees images, empty = off
+        # names Whisper should spell right (nicknames, surnames): base64 of UTF-8 text, one name per line or comma
+        # separated; kept outside the repo (OpenBao, written to text.env by the deploy); empty = only the archive's names
+        "WHISPER_WORDS": e.get("CA_WHISPER_WORDS", ""),
+        # length of the prompt of names sent with each voice note (characters; Whisper keeps about 224 tokens); 0 = none
+        "WHISPER_PROMPT_CHARS": int(e.get("CA_WHISPER_PROMPT_CHARS", "320")),
+        # image descriptions: models of the gateway that see images, in order of preference, comma separated, each
+        # "name" or "name@from-to" (hours of CA_TIMEZONE when it may be used, e.g. qwen-35b@1-7); empty = off.
+        # An image goes only to a model already loaded on the desktop PC (GET /desktop/models): never a model swap
         "VISION_MODEL": e.get("CA_VISION_MODEL", "qwen-9b"),
+        # no usable model loaded (or the PC off): images wait this long, audio goes on
+        "VISION_SKIP_SECONDS": float(e.get("CA_VISION_SKIP_SECONDS", "600")),
+        # an image answer slower than this means it waited for something else on the PC: images wait BACKOFF seconds
+        "VISION_SLOW_SECONDS": float(e.get("CA_VISION_SLOW_SECONDS", "60")),
+        "VISION_BACKOFF_SECONDS": float(e.get("CA_VISION_BACKOFF_SECONDS", "1800")),
+        "TIMEZONE": e.get("CA_TIMEZONE", "Europe/Rome"),
         # how far back the worker goes (days, by message time; newest first, so live messages come before the rest)
         "TEXT_BACKFILL_DAYS": int(e.get("CA_TEXT_BACKFILL_DAYS", "30")),
         # pause after each message older than TEXT_LIVE_SECONDS: the backfill stays slow, live messages do not wait
