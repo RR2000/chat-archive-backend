@@ -26,6 +26,34 @@ def test_token_checks(public):
     assert public.get("/api/v1/stats", headers=GOOD).status_code == 200
 
 
+def test_only_the_owner(app, public):
+    # the owner's own token and a machine user acting for the owner
+    assert public.get("/api/v1/stats", headers={"Authorization": "Bearer owner"}).status_code == 200
+    assert public.get("/api/v1/stats", headers=GOOD).status_code == 200
+    # api.read is not enough: somebody else, or a machine user acting for somebody else
+    for tok in ("stranger", "actsforother"):
+        r = public.get("/api/v1/stats", headers={"Authorization": f"Bearer {tok}"})
+        assert r.status_code == 403 and r.json["error"] == "NOT_OWNER"
+        r = public.get("/api/v1/search?q=pizza", headers={"Authorization": f"Bearer {tok}"})
+        assert r.status_code == 403 and r.json["error"] == "NOT_OWNER"
+    # no owner configured: nobody, never everybody
+    owner = app.config["CA"]["OWNER_SUBJECT"]
+    app.config["CA"]["OWNER_SUBJECT"] = ""
+    try:
+        r = public.get("/api/v1/stats", headers=GOOD)
+        assert r.status_code == 403 and r.json["error"] == "NOT_OWNER"
+    finally:
+        app.config["CA"]["OWNER_SUBJECT"] = owner
+
+
+def test_refusals_are_logged_with_the_caller(public):
+    public.get("/api/v1/stats", headers={"Authorization": "Bearer stranger"})
+    with db.tx() as cur:
+        cur.execute("SELECT subject, subject_name, acts_for, status FROM read_log ORDER BY id")
+        rows = cur.fetchall()
+    assert rows == [{"subject": "333", "subject_name": "friend", "acts_for": None, "status": 403}]
+
+
 def test_read_only_and_ports(public):
     assert public.post("/api/v1/chats", headers=GOOD).status_code == 405
     assert public.delete("/api/v1/messages/1", headers=GOOD).status_code == 405

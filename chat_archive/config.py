@@ -12,6 +12,9 @@ def load(env=None):
         # Zitadel: issuer and the API application (client id, secret, project id) written by stacks/auth/config.py
         "OIDC_ISSUER": e.get("CA_OIDC_ISSUER", "").rstrip("/"),
         "API_CLIENT_FILE": e.get("CA_API_CLIENT_FILE", "/run/api/client.json"),
+        # the one person whose archive this is: their Zitadel user id. A token is served only when its user (or the
+        # user it acts for, metadata acts_for) is this id; empty = nobody (403 NOT_OWNER), never everybody
+        "OWNER_SUBJECT": e.get("CA_OWNER_SUBJECT", "").strip(),
         # the device container: media download on demand (POST /media, same bearer as the ingest)
         "DEVICE_URL": e.get("CA_DEVICE_URL", "http://device:8090").rstrip("/"),
         "MAX_MEDIA_BYTES": int(e.get("CA_MAX_MEDIA_BYTES", str(64 * 1024 * 1024))),
