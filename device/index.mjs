@@ -28,6 +28,9 @@ const HA_TOKEN = env.CA_HA_TOKEN || "";
 const HA_EVENTS = env.CA_HA_EVENTS === "on" && HA_URL && HA_TOKEN;
 const PORT = Number(env.CA_DEVICE_PORT || 8090);
 const HEARTBEAT_MS = 5 * 60 * 1000;
+// "unavailable" at connect and then every minute: a linked device seen online makes WhatsApp stop the push
+// notifications on the phone (the HA add-on does the same, every 10 s)
+const PRESENCE_MS = 60 * 1000;
 const BATCH = 300;
 
 const makeWASocket = B.default?.default || B.default || B.makeWASocket;
@@ -167,6 +170,26 @@ function writePairing(text) {
 
 // --- socket ---------------------------------------------------------------------------------------------------------
 let pairingAsked = false;
+let presenceTimer = null;
+let presenceState = "";
+
+// Baileys ignores a presence update while the account has no push name yet (it comes with the app state sync), so
+// this runs again every minute and logs only when the state changes.
+async function stayOffline(auth) {
+  let state;
+  if (!auth.creds.me?.name) {
+    state = "no push name yet, presence not sent (retry in a minute)";
+  } else {
+    try {
+      await sock.sendPresenceUpdate("unavailable");
+      state = "unavailable (the phone keeps its notifications)";
+    } catch (e) {
+      state = `update failed (${e.message})`;
+    }
+  }
+  if (state !== presenceState) log(`presence: ${state}`);
+  presenceState = state;
+}
 
 async function connect() {
   const { state: auth, saveCreds } = await B.useMultiFileAuthState(AUTH_DIR);
@@ -204,10 +227,15 @@ async function connect() {
       writePairing("");
       me = { pn: sock.user?.id || null, lid: sock.user?.lid || null };
       log("connected");
+      clearInterval(presenceTimer);
+      presenceState = "";
+      stayOffline(auth);
+      presenceTimer = setInterval(() => stayOffline(auth), PRESENCE_MS);
       await setState("open");
       flushSpool();
       resolveLids();
     } else if (u.connection === "close") {
+      clearInterval(presenceTimer);
       const code = u.lastDisconnect?.error?.output?.statusCode;
       log(`connection closed (${code || "?"})`);
       if (code === B.DisconnectReason.loggedOut) {
