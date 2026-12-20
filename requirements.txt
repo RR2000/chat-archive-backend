@@ -3,3 +3,4 @@ gunicorn==27.0.1
 psycopg[binary]==3.3.9
 psycopg-pool==3.3.3
 tzdata==2026.6
+cryptography==51.0.1

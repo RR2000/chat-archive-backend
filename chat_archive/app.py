@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 
 from flask import Flask, Response, g, jsonify, request
 
-from . import auth, db, media, notify, store
+from . import auth, db, media, mediastore, notify, store
 from . import config as config_mod
 
 log = logging.getLogger("chat_archive")
@@ -156,7 +156,8 @@ def create_app(cfg=None):
                        'transcript', CASE WHEN md.text_kind = 'transcript' THEN md.text END,
                        'description', CASE WHEN md.text_kind = 'description' THEN md.text END,
                        -- the original, fetched through the device while WhatsApp still has it
-                       'url', CASE WHEN md.media_key IS NOT NULL AND md.direct_path IS NOT NULL
+                       'url', CASE WHEN (md.media_key IS NOT NULL AND md.direct_path IS NOT NULL)
+                                        OR md.stored_path IS NOT NULL
                                    THEN '/api/v1/messages/' || m.id || '/media' END) END AS media
             FROM message m
             LEFT JOIN media md ON md.message_id = m.id
@@ -213,15 +214,29 @@ def create_app(cfg=None):
     @app.get("/api/v1/messages/<int:mid>/media")
     def api_media(mid):
         """The decrypted file of a message, fetched now through the device (WhatsApp renews expired links with
-        updateMediaMessage). One message per request, never in bulk; nothing is stored yet (next phase: encrypted copy
-        on the media share). Its link is the "url" of the media in every message the API returns."""
+        updateMediaMessage). One message per request, never in bulk; with CA_MEDIA_STORE=on-fetch the bytes are also
+        kept as an encrypted copy on the media share, which is served first next time. Its link is the
+        "url" of the media in every message the API returns."""
         with db.tx() as cur:
-            cur.execute("""SELECT m.raw, md.mime, md.kind, md.size FROM message m JOIN media md ON md.message_id = m.id
-                           WHERE m.id = %s AND md.media_key IS NOT NULL AND md.direct_path IS NOT NULL""", (mid,))
+            cur.execute("""SELECT m.raw, md.mime, md.kind, md.size, md.stored_path FROM message m
+                           JOIN media md ON md.message_id = m.id
+                           WHERE m.id = %s AND ((md.media_key IS NOT NULL AND md.direct_path IS NOT NULL)
+                                                OR md.stored_path IS NOT NULL)""", (mid,))
             row = cur.fetchone()
         if not row:
             results(0)
             return jsonify(error="no_media"), 404
+        data = None
+        if row["stored_path"] and mediastore.enabled(cfg):
+            # the encrypted copy on the media share: no device, works after WhatsApp dropped the file
+            try:
+                data = mediastore.get(cfg, row["stored_path"])
+            except mediastore.StoreError as e:
+                log.warning("media store: message %s copy not readable (%s), asking the device", mid, e)
+        if data is not None:
+            results(1)
+            return Response(data, mimetype=(row["mime"] or "application/octet-stream").split(";")[0].strip(),
+                            headers={"Content-Disposition": f'attachment; filename="{mid}.{row["kind"]}"'})
         if row["size"] and row["size"] > cfg["MAX_MEDIA_BYTES"]:
             results(0)
             return jsonify(error="too_big"), 413
@@ -235,6 +250,7 @@ def create_app(cfg=None):
             return jsonify(error=e.code), 413 if e.code == "too_big" else 503 if e.transient else 502
         with db.tx() as cur:
             cur.execute("UPDATE media SET fetch_error = NULL WHERE message_id = %s", (mid,))
+        mediastore.keep(cfg, mid, data)
         results(1)
         return Response(data, mimetype=(row["mime"] or "application/octet-stream").split(";")[0].strip(),
                         headers={"Content-Disposition": f'attachment; filename="{mid}.{row["kind"]}"'})

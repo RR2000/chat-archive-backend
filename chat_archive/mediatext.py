@@ -51,7 +51,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from . import config as config_mod
-from . import db, media
+from . import db, media, mediastore
 
 log = logging.getLogger("chat_archive.mediatext")
 HEARTBEAT = os.environ.get("CA_TEXT_HEARTBEAT", "/tmp/mediatext.alive")  # noqa: S108 - tmpfs of the container
@@ -398,6 +398,7 @@ def run_once(cfg):
         failed(cfg, item, e.code)
         log.info("media text: message %s %s: %s (attempt %s)", item["id"], item["kind"], e.code, item["text_attempts"] + 1)
         return "failed", pause
+    mediastore.keep(cfg, item["id"], data)  # the encrypted copy, only with CA_MEDIA_STORE=on-fetch
     try:
         if item["kind"] == "audio":
             prompt, names = whisper_prompt(cfg, item["chat_jid"])
