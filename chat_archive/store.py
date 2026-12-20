@@ -240,6 +240,7 @@ def stats(cur):
                (SELECT count(*) FROM media WHERE stored_path IS NOT NULL) AS media_stored,
                (SELECT count(*) FROM media WHERE text_kind = 'transcript') AS media_transcribed,
                (SELECT count(*) FROM media WHERE text_kind = 'description') AS media_described,
-               (SELECT count(*) FROM media WHERE text IS NULL AND text_error IS NOT NULL) AS media_text_failed
+               (SELECT count(*) FROM media WHERE text IS NULL AND text_error IS NOT NULL) AS media_text_failed,
+               (SELECT count(*) FROM media WHERE reupload_wanted_at IS NOT NULL) AS media_reupload_queued
     """)
     return dict(cur.fetchone())

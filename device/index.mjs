@@ -272,34 +272,126 @@ async function connect() {
   });
 }
 
-// --- media on demand (overlay only) ---------------------------------------------------------------------------------
-// POST /media with the stored WAMessage (BufferJSON): the decrypted bytes. Expired links are renewed with
-// updateMediaMessage (asks the phone to re-upload). One at a time: never in bulk.
+// --- media (overlay only) -------------------------------------------------------------------------------------------
+// POST /media with the stored WAMessage (BufferJSON): the decrypted bytes. It NEVER asks the phone: a link WhatsApp no
+// longer serves (404/410 from the media server) answers 410 {"error": "expired"}, and the backend queues the message
+// for a re-upload. One download at a time.
+// POST /reupload {"source": "batch"|"api", "concurrency": n, "messages": [WAMessage, ...]}: asks the phone to upload
+// each file again (updateMediaMessage: the phone shows "Finished syncing" for it), n at a time (at most 8), each
+// bounded by REUPLOAD_TIMEOUT_MS. Answers {"results": [{"ok": true, "directPath", "url"} | {"ok": false, "error"}]} in the same
+// order. The only place of this code that talks to the phone about media: the backend calls it from the night batch
+// (python -m chat_archive.reupload) and for a single rate-limited request of the API. Logs counts only.
+const REUPLOAD_TIMEOUT_MS = Number(env.CA_REUPLOAD_TIMEOUT_SECONDS || 60) * 1000;
+const REUPLOAD_MAX = 50;
 let mediaBusy = false;
-const server = http.createServer(async (req, res) => {
-  const deny = (code, msg) => {
-    res.writeHead(code, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ error: msg }));
+let reuploadBusy = false;
+
+async function readJson(req, limit) {
+  const chunks = [];
+  let size = 0;
+  for await (const c of req) {
+    size += c.length;
+    if (size > limit) return null;
+    chunks.push(c);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"), B.BufferJSON.reviver);
+}
+
+const statusOf = (e) => e?.output?.statusCode ?? e?.status ?? e?.statusCode;
+
+// the answer of the phone (MediaRetryNotification): 404 the file is not on the phone any more, 412 it cannot decrypt
+// it; a phone that does not answer in time (off, no network) is "timeout"
+function reuploadError(e) {
+  if (e?.message === "timeout") return "timeout";
+  const s = statusOf(e);
+  if (s === 404) return "not_on_phone";
+  if (s === 412) return "decryption_error";
+  if (s === 400) return "not_media";
+  return `failed_${s || "x"}`;
+}
+
+async function reuploadOne(msg) {
+  let timer;
+  try {
+    // messages of the old add-on archive keep the media key as base64 text: the retry request needs the bytes
+    const content = B.assertMediaContent(msg.message);
+    if (typeof content.mediaKey === "string") content.mediaKey = Buffer.from(content.mediaKey, "base64");
+    const out = await Promise.race([
+      sock.updateMediaMessage(msg),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("timeout")), REUPLOAD_TIMEOUT_MS); }),
+    ]);
+    const media = B.assertMediaContent(out.message);
+    return media.directPath ? { ok: true, directPath: media.directPath, url: media.url || null }
+      : { ok: false, error: "no_path" };
+  } catch (e) {
+    return { ok: false, error: reuploadError(e) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function reupload(messages, concurrency) {
+  const results = new Array(messages.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < messages.length) {
+      const i = next++;
+      results[i] = await reuploadOne(messages[i]);
+    }
   };
+  await Promise.all(Array.from({ length: Math.min(concurrency, messages.length) }, worker));
+  return results;
+}
+
+const server = http.createServer(async (req, res) => {
+  const answer = (code, obj) => {
+    res.writeHead(code, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(obj));
+  };
+  const deny = (code, msg) => answer(code, { error: msg });
   if (req.headers.authorization !== `Bearer ${TOKEN}`) return deny(401, "unauthorized");
   if (req.method === "GET" && req.url === "/health") return deny(200, state);
-  if (req.method !== "POST" || req.url !== "/media") return deny(404, "not_found");
+  if (req.method !== "POST" || (req.url !== "/media" && req.url !== "/reupload")) return deny(404, "not_found");
   if (state !== "open" || !sock) return deny(503, "device_not_connected");
+
+  if (req.url === "/reupload") {
+    if (reuploadBusy) return deny(429, "busy");
+    reuploadBusy = true;
+    try {
+      const body = await readJson(req, 16 * 1024 * 1024);
+      const messages = body?.messages;
+      if (!Array.isArray(messages) || !messages.length || messages.length > REUPLOAD_MAX) return deny(400, "bad_request");
+      const source = body.source === "api" ? "api" : "batch";
+      const t0 = Date.now();
+      const results = await reupload(messages, Math.min(8, Math.max(1, Number(body.concurrency) || 4)));
+      const ok = results.filter((r) => r.ok).length;
+      const errors = {};
+      for (const r of results) if (!r.ok) errors[r.error] = (errors[r.error] || 0) + 1;
+      log(`reupload (${source}): ${messages.length} asked to the phone, ${ok} ok, failed ${JSON.stringify(errors)}, ` +
+          `${((Date.now() - t0) / 1000).toFixed(1)} s`);
+      return answer(200, { results });
+    } catch (e) {
+      return deny(400, "bad_request");
+    } finally {
+      reuploadBusy = false;
+    }
+  }
+
   if (mediaBusy) return deny(429, "busy");
   mediaBusy = true;
   try {
-    const chunks = [];
-    let size = 0;
-    for await (const c of req) {
-      size += c.length;
-      if (size > 4 * 1024 * 1024) return deny(413, "too_big");
-      chunks.push(c);
-    }
-    const msg = JSON.parse(Buffer.concat(chunks).toString("utf8"), B.BufferJSON.reviver);
-    const buf = await B.downloadMediaMessage(msg, "buffer", {}, { logger, reuploadRequest: sock.updateMediaMessage });
+    const msg = await readJson(req, 4 * 1024 * 1024);
+    if (!msg) return deny(413, "too_big");
+    // no reuploadRequest: an expired link fails here instead of asking the phone
+    const buf = await B.downloadMediaMessage(msg, "buffer", {});
     res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": buf.length });
     res.end(buf);
   } catch (e) {
+    const s = statusOf(e);
+    if (s === 404 || s === 410) {
+      log("media: link expired, not renewed (no request to the phone)");
+      return deny(410, "expired");
+    }
     deny(502, `download_failed: ${String(e.message || e).slice(0, 120)}`);
   } finally {
     mediaBusy = false;

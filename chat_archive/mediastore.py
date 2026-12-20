@@ -151,7 +151,7 @@ BACKFILL = """
     SELECT m.id, m.raw, md.size FROM media md JOIN message m ON m.id = md.message_id
     WHERE md.stored_path IS NULL AND md.kind = ANY(%(kinds)s) AND md.media_key IS NOT NULL AND md.direct_path IS NOT NULL
       AND m.ts > now() - make_interval(days => %(days)s) AND coalesce(md.size, 0) <= %(max_bytes)s
-      AND (md.fetch_error IS NULL OR md.fetch_error <> 'download_failed')
+      AND (md.fetch_error IS NULL OR md.fetch_error <> 'download_failed') AND md.reupload_wanted_at IS NULL
     ORDER BY m.ts DESC, m.id DESC
 """
 
@@ -166,7 +166,7 @@ def main(argv=None):
     import time
 
     from . import config as config_mod
-    from . import db, media
+    from . import db, media, reupload
 
     p = argparse.ArgumentParser(prog="python -m chat_archive.mediastore")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -209,7 +209,11 @@ def main(argv=None):
                 print(f"backfill: device not available ({err.code}), stopping")
                 break
             with db.tx() as cur:
-                cur.execute("UPDATE media SET fetch_error = %s WHERE message_id = %s", (err.code, item["id"]))
+                if err.code == "expired":
+                    # never a re-upload from here: queued for the batch (python -m chat_archive.reupload)
+                    reupload.queue(cur, item["id"])
+                else:
+                    cur.execute("UPDATE media SET fetch_error = %s WHERE message_id = %s", (err.code, item["id"]))
             failed += 1
             continue
         got += len(data)

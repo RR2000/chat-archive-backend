@@ -58,6 +58,23 @@ def load(env=None):
         # longer audio is skipped (minutes of CPU on the desktop PC)
         "TEXT_MAX_AUDIO_SECONDS": int(e.get("CA_TEXT_MAX_AUDIO_SECONDS", "900")),
         "TEXT_MAX_IMAGE_BYTES": int(e.get("CA_TEXT_MAX_IMAGE_BYTES", str(8 * 1024 * 1024))),
+        # re-uploads from the phone (chat_archive/reupload.py): background work never asks the phone, it queues the
+        # media whose link expired; the batch asks for them all in one go. CA_REUPLOAD_AT: local time (CA_TIMEZONE) of
+        # the night batch, "off" = only by hand; it runs within CA_REUPLOAD_WINDOW_HOURS of that time, and only after a
+        # first run by hand (python -m chat_archive.reupload --limit 10)
+        "REUPLOAD_AT": e.get("CA_REUPLOAD_AT", "03:30"),
+        "REUPLOAD_WINDOW_HOURS": float(e.get("CA_REUPLOAD_WINDOW_HOURS", "3")),
+        # at most this many files and this many MB (by the sizes WhatsApp declared) per run
+        "REUPLOAD_MAX_ITEMS": int(e.get("CA_REUPLOAD_MAX_ITEMS", "300")),
+        "REUPLOAD_MAX_MB": float(e.get("CA_REUPLOAD_MAX_MB", "500")),
+        # requests in flight at once (the device caps it at 8), and messages per call to the device: a call takes at most
+        # chunk / concurrency x 60 s, well inside the 180 s of the text worker's health check
+        "REUPLOAD_CONCURRENCY": int(e.get("CA_REUPLOAD_CONCURRENCY", "4")),
+        "REUPLOAD_CHUNK": int(e.get("CA_REUPLOAD_CHUNK", "8")),
+        # a message whose re-upload failed this many times (not "phone off") leaves the queue
+        "REUPLOAD_MAX_ATTEMPTS": int(e.get("CA_REUPLOAD_MAX_ATTEMPTS", "3")),
+        # single requests of the API (GET /api/v1/messages/<id>/media?reupload=1): at most this many an hour
+        "REUPLOAD_API_PER_HOUR": int(e.get("CA_REUPLOAD_API_PER_HOUR", "10")),
         # optional Home Assistant webhook for alarms (device logged out); empty = off
         "HA_WEBHOOK_BASE": e.get("CA_HA_WEBHOOK_BASE", ""),
         "HA_WEBHOOK_ID": e.get("CA_HA_WEBHOOK_ID", ""),

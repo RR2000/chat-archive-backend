@@ -105,7 +105,8 @@ def app(zitadel, tmp_path_factory):
 @pytest.fixture(autouse=True)
 def clean(app):
     with db.tx() as cur:
-        cur.execute("TRUNCATE message, media, chat, contact, jid_alias, read_log, import_run RESTART IDENTITY CASCADE")
+        cur.execute("""TRUNCATE message, media, chat, contact, jid_alias, read_log, import_run, reupload_run
+                       RESTART IDENTITY CASCADE""")
         cur.execute("""UPDATE account SET me_pn = NULL, me_lid = NULL, device_state = 'unknown', device_state_at = NULL,
                        device_seen_at = NULL, alert_sent_at = NULL""")
     auth.clear_cache()
