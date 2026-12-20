@@ -98,11 +98,12 @@ def zitadel():
 def app(zitadel, tmp_path_factory):
     migrate_if_needed()
     client_file = tmp_path_factory.mktemp("api") / "client.json"
-    client_file.write_text(json.dumps({"client_id": "c", "client_secret": "s", "project_id": PROJECT_ID}))
+    client_file.write_text(json.dumps({"client_id": "c", "client_secret": "s", "project_id": PROJECT_ID,
+                                       "owner_subject": OWNER}))
     env = {
         "CA_INGEST_TOKEN": INGEST_TOKEN, "CA_OIDC_ISSUER": zitadel.issuer, "CA_API_CLIENT_FILE": str(client_file),
         "CA_HA_WEBHOOK_BASE": "http://home-assistant.invalid:8123/api/webhook/", "CA_HA_WEBHOOK_ID": "hook",
-        "CA_ENV_LABEL": "test", "CA_OWNER_SUBJECT": OWNER,
+        "CA_ENV_LABEL": "test",
         "DB_HOST": DB["host"], "DB_PORT": str(DB["port"]), "DB_NAME": DB["dbname"], "DB_USER": DB["user"],
         "DB_PASSWORD": DB["password"],
     }

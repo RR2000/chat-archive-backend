@@ -160,8 +160,9 @@ Every run is a row of `reupload_run` (source, counts, note). The device logs one
 Bearer token of Zitadel (project `api`, role `api.read` or `api.write`; checked by introspection with the API
 application `chat-archive-api` / `chat-archive-dev-api`, file `CA_API_CLIENT_FILE`). GET only, anything else 405.
 The archive is one person's: the token's user, or the user it acts for (Zitadel metadata `acts_for`, e.g.
-`raoul-claude`), must be `CA_OWNER_SUBJECT` (the owner's Zitadel user id), otherwise 403 `NOT_OWNER`; a role alone is not
-enough (the assistant of ai. passes each user's own token). `CA_OWNER_SUBJECT` empty: 403 for everybody.
+`raoul-claude`), must be the owner: `owner_subject` in the file of the API application (written by ferraglia's auth
+config: the owner's Zitadel user id), otherwise 403 `NOT_OWNER`; a role alone is not enough (the assistant of ai. passes
+each user's own token). No `owner_subject` in the file: 403 for everybody.
 
 | route | what |
 |---|---|
@@ -190,7 +191,7 @@ Safe to re-run. Prints counts only.
 ## Configuration
 
 Backend: `DB_HOST`, `DB_NAME` (`chat_archive`), `DB_USER`, `DB_PASSWORD`, `CA_INGEST_TOKEN` (32+, shared with the
-device), `CA_OIDC_ISSUER`, `CA_API_CLIENT_FILE`, `CA_OWNER_SUBJECT`, `CA_HA_WEBHOOK_BASE` + `CA_HA_WEBHOOK_ID` (logout alarm),
+device), `CA_OIDC_ISSUER`, `CA_API_CLIENT_FILE` (`client_id`, `client_secret`, `project_id`, `owner_subject`), `CA_HA_WEBHOOK_BASE` + `CA_HA_WEBHOOK_ID` (logout alarm),
 `CA_ENV_LABEL`, `CA_DEVICE_STALE_SECONDS`.
 
 Media text worker: the database and device settings above, plus `CA_AI_BASE` (e.g. `http://ai_gateway:4000/v1`; empty =

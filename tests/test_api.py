@@ -1,3 +1,4 @@
+import json
 from unittest import mock
 
 from chat_archive import db, store
@@ -36,14 +37,17 @@ def test_only_the_owner(app, public):
         assert r.status_code == 403 and r.json["error"] == "NOT_OWNER"
         r = public.get("/api/v1/search?q=pizza", headers={"Authorization": f"Bearer {tok}"})
         assert r.status_code == 403 and r.json["error"] == "NOT_OWNER"
-    # no owner configured: nobody, never everybody
-    owner = app.config["CA"]["OWNER_SUBJECT"]
-    app.config["CA"]["OWNER_SUBJECT"] = ""
+    # no owner in the API application's file (an older auth config): nobody, never everybody
+    path = app.config["CA"]["API_CLIENT_FILE"]
+    before = open(path, encoding="utf-8").read()
+    data = json.loads(before)
+    data.pop("owner_subject")
     try:
+        open(path, "w", encoding="utf-8").write(json.dumps(data))
         r = public.get("/api/v1/stats", headers=GOOD)
         assert r.status_code == 403 and r.json["error"] == "NOT_OWNER"
     finally:
-        app.config["CA"]["OWNER_SUBJECT"] = owner
+        open(path, "w", encoding="utf-8").write(before)
 
 
 def test_refusals_are_logged_with_the_caller(public):
