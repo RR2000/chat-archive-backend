@@ -214,8 +214,9 @@ def create_app(cfg=None):
     @app.get("/api/v1/messages/<int:mid>/media")
     def api_media(mid):
         """The decrypted file of a message, fetched now through the device (WhatsApp renews expired links with
-        updateMediaMessage). One message per request, never in bulk; nothing is stored yet (next phase: encrypted copy
-        on the media share). Its link is the "url" of the media in every message the API returns."""
+        updateMediaMessage). One message per request, never in bulk; with CA_MEDIA_STORE=on-fetch the bytes are also
+        kept as an encrypted copy on the media share, which is served first next time. Its link is the
+        "url" of the media in every message the API returns."""
         with db.tx() as cur:
             cur.execute("""SELECT m.raw, md.mime, md.kind, md.size, md.stored_path FROM message m
                            JOIN media md ON md.message_id = m.id
