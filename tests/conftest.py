@@ -26,10 +26,20 @@ DB = {
 }
 INGEST_TOKEN = "I" * 40
 PROJECT_ID = "300000000000000001"
+OWNER = "222"  # the archive's owner; "good" is raoul-claude, acting for the owner (acts_for MjIy = base64 of 222)
 TOKENS = {
     "good": {"active": True, "sub": "111", "username": "raoul-claude", "aud": [PROJECT_ID, "x"],
              f"urn:zitadel:iam:org:project:{PROJECT_ID}:roles": {"api.read": {}},
              "urn:zitadel:iam:user:metadata": {"acts_for": "MjIy"}},
+    # the owner's own token (the assistant on ai. passes the user's Zitadel token: no acts_for)
+    "owner": {"active": True, "sub": OWNER, "username": "raoul", "aud": [PROJECT_ID],
+              f"urn:zitadel:iam:org:project:{PROJECT_ID}:roles": {"api.read": {}}},
+    # api.read but somebody else: another user of ai., a machine user acting for another person
+    "stranger": {"active": True, "sub": "333", "username": "friend", "aud": [PROJECT_ID],
+                 f"urn:zitadel:iam:org:project:{PROJECT_ID}:roles": {"api.read": {}}},
+    "actsforother": {"active": True, "sub": "114", "username": "other-claude", "aud": [PROJECT_ID],
+                     f"urn:zitadel:iam:org:project:{PROJECT_ID}:roles": {"api.read": {}},
+                     "urn:zitadel:iam:user:metadata": {"acts_for": "NDQ0"}},
     "norole": {"active": True, "sub": "112", "aud": [PROJECT_ID]},
     "otherproject": {"active": True, "sub": "113", "aud": ["999"],
                      "urn:zitadel:iam:org:project:roles": {"api.read": {}}},
@@ -88,7 +98,8 @@ def zitadel():
 def app(zitadel, tmp_path_factory):
     migrate_if_needed()
     client_file = tmp_path_factory.mktemp("api") / "client.json"
-    client_file.write_text(json.dumps({"client_id": "c", "client_secret": "s", "project_id": PROJECT_ID}))
+    client_file.write_text(json.dumps({"client_id": "c", "client_secret": "s", "project_id": PROJECT_ID,
+                                       "owner_subject": OWNER}))
     env = {
         "CA_INGEST_TOKEN": INGEST_TOKEN, "CA_OIDC_ISSUER": zitadel.issuer, "CA_API_CLIENT_FILE": str(client_file),
         "CA_HA_WEBHOOK_BASE": "http://home-assistant.invalid:8123/api/webhook/", "CA_HA_WEBHOOK_ID": "hook",

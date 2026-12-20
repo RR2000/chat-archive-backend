@@ -50,8 +50,9 @@ def create_app(cfg=None):
             g.audit = {"route": request.url_rule.rule if request.url_rule else "?", "results": None}
             try:
                 g.who = auth.principal(cfg, request.headers.get("Authorization"))
+                auth.require_owner(cfg, g.who)
             except auth.AuthError as e:
-                g.who = ("", "", "")
+                g.who = g.get("who") or ("", "", "")
                 return jsonify(error=e.code), e.status
         return None
 

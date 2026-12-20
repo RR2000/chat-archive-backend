@@ -1,6 +1,8 @@
 """Bearer tokens of Zitadel for the read-only API (the same checks as the other apps, ferraglia docs/api-access.md):
 introspection with the API application's client (Basic), cached 60 s by the SHA-256 of the token. Required: active,
-iss = issuer, aud contains the project id of "api", a role api.read or api.write."""
+iss = issuer, aud contains the project id of "api", a role api.read or api.write. The archive belongs to one person:
+the token's user (or the user it acts for) must be the owner, "owner_subject" of the API application's file (written by
+ferraglia's auth config: Raoul's Zitadel user id), otherwise 403 NOT_OWNER."""
 import base64
 import hashlib
 import json
@@ -91,6 +93,14 @@ def principal(cfg, authorization):
         except ValueError:
             acts_for = "?"
     return str(data.get("sub", "?")), str(data.get("username", "")), acts_for
+
+
+def require_owner(cfg, who):
+    """The archive is one person's: the identity of the token (acts_for when set, else the subject) must be the owner."""
+    owner = str((api_client(cfg) or {}).get("owner_subject") or "").strip()
+    identity = who[2] or who[0]
+    if not owner or identity != owner:
+        raise AuthError(403, "NOT_OWNER")
 
 
 def clear_cache():
