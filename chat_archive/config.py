@@ -15,6 +15,11 @@ def load(env=None):
         # the device container: media download on demand (POST /media, same bearer as the ingest)
         "DEVICE_URL": e.get("CA_DEVICE_URL", "http://device:8090").rstrip("/"),
         "MAX_MEDIA_BYTES": int(e.get("CA_MAX_MEDIA_BYTES", str(64 * 1024 * 1024))),
+        # encrypted copy of the media on the media share (chat_archive/mediastore.py): off unless dir and key are set;
+        # CA_MEDIA_STORE: off (default) or on-fetch (store what the archive fetches anyway; never a bulk download)
+        "MEDIA_DIR": e.get("CA_MEDIA_DIR", ""),
+        "MEDIA_KEY": e.get("CA_MEDIA_KEY", ""),
+        "MEDIA_STORE": e.get("CA_MEDIA_STORE", "off"),
         # text of the media (worker chat_archive.mediatext): the AI gateway of ferraglia (OpenAI-compatible, the overlay
         # network "ai" on prod) and its key for this client; empty base = the worker does nothing
         "AI_BASE": e.get("CA_AI_BASE", "").rstrip("/"),

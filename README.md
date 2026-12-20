@@ -53,8 +53,23 @@ messages under the phone jid and the other side under a lid. Here:
 
 Each media message stores its reference (`media`: kind, mime, size, seconds, ptt, media key, direct path, url, file
 hashes), enough to download and decrypt it later through the device when asked (`GET /api/v1/messages/<id>/media`,
-`CA_DEVICE_URL`): that link is the `url` of the media in every message the API returns. Storing decrypted copies on
-the Unraid share (dedup by hash, encrypted per file) is the next phase.
+`CA_DEVICE_URL`): that link is the `url` of the media in every message the API returns.
+
+### Encrypted copy on the media share (`chat_archive/mediastore.py`, off by default)
+
+WhatsApp's links expire and the phone may delete its files, so the original can be kept: one encrypted file per
+distinct content in `CA_MEDIA_DIR` (an Unraid share mounted on the host of the stack), key `CA_MEDIA_KEY` (32 random
+bytes, base64, from OpenBao; never on the share). File `<n[0:2]>/<n>.cam`, `n` = HMAC-SHA256 of the plain bytes with a
+key derived from `CA_MEDIA_KEY` (dedup without telling whether a known file is there), content `CAM1` + nonce +
+AES-256-GCM with `n` as associated data (a swapped file fails). `media.stored_path`, `stored_sha256` (= `n`), `stored_at`.
+`GET /api/v1/messages/<id>/media` serves the copy when there is one (no device needed), else fetches through the device.
+
+- `CA_MEDIA_STORE=off` (default): nothing written. `on-fetch`: what the archive fetches anyway (the API route, the media
+  text worker) is also stored; nothing is downloaded just to be stored.
+- `python -m chat_archive.mediastore estimate [--days 30]`: counts and sizes per kind from the database (all, window,
+  after dedup), nothing downloaded.
+- `python -m chat_archive.mediastore backfill --days N --kinds audio,image --max-mb M`: older media, one at a time, with
+  a budget; only after Raoul has seen the estimate.
 
 ### Text of the media (worker `python -m chat_archive.mediatext`)
 
@@ -156,6 +171,8 @@ no prompt), `CA_VISION_MODEL` (`qwen-9b`; list, `name@from-to`; empty = no descr
 `CA_TEXT_BACKFILL_DAYS`, `CA_TEXT_LIVE_SECONDS`, `CA_TEXT_PAUSE_SECONDS`, `CA_TEXT_IDLE_SECONDS`,
 `CA_TEXT_RETRY_SECONDS`, `CA_TEXT_DEVICE_RETRY_SECONDS`, `CA_TEXT_MAX_ATTEMPTS`, `CA_TEXT_MAX_AUDIO_SECONDS`,
 `CA_TEXT_MAX_IMAGE_BYTES`. Health: it touches `/tmp/mediatext.alive` at least every 30 s.
+
+Media store (backend and worker): `CA_MEDIA_DIR`, `CA_MEDIA_KEY`, `CA_MEDIA_STORE` (`off` | `on-fetch`).
 
 Device: `CA_BACKEND_URL`, `CA_INGEST_TOKEN`, `CA_DATA_DIR` (`/data`), `CA_PAIRING_FILE` (`/run/pairing/current`,
 tmpfs), `CA_PAIRING_PHONE` (optional: pairing code instead of QR), `CA_HA_URL`, `CA_HA_TOKEN`, `CA_HA_EVENTS`
