@@ -8,7 +8,7 @@ Three images from this repo:
 
 | image | what |
 |---|---|
-| `ghcr.io/rr2000/chat-archive-backend` | Flask + gunicorn: public API on 8080 (swag in front), internal ingest on 8081, importer CLI |
+| `ghcr.io/rr2000/chat-archive-backend` | Flask + gunicorn: public API on 8080 (swag in front), internal ingest on 8081, importer CLI, media text worker |
 | `ghcr.io/rr2000/chat-archive-backend-migrations` | Flyway migrations, run by the deploy before the app |
 | `ghcr.io/rr2000/chat-archive-backend-device` | Node 22 + Baileys 7.2.3 (pinned): the WhatsApp linked device |
 
@@ -51,10 +51,33 @@ messages under the phone jid and the other side under a lid. Here:
 
 ## Voice notes and media
 
-No transcription. Each media message stores its reference (`media`: kind, mime, size, seconds, ptt, media key, direct
-path, url, file hashes), enough to download and decrypt it later through the device when asked
-(`GET /api/v1/messages/<id>/media`, `CA_DEVICE_URL`). `media.transcript` is filled only on request. Storing decrypted copies on the Unraid share (dedup by hash, encrypted per file) is the next
-phase.
+Each media message stores its reference (`media`: kind, mime, size, seconds, ptt, media key, direct path, url, file
+hashes), enough to download and decrypt it later through the device when asked (`GET /api/v1/messages/<id>/media`,
+`CA_DEVICE_URL`): that link is the `url` of the media in every message the API returns. Storing decrypted copies on
+the Unraid share (dedup by hash, encrypted per file) is the next phase.
+
+### Text of the media (worker `python -m chat_archive.mediatext`)
+
+So that every message reads as text, a separate worker (service `text` of the stack, same image) gives:
+
+- **voice notes and other audio** a transcript: Whisper (large-v3-turbo) on the desktop PC, `POST /audio/transcriptions`;
+- **images** a short description in Italian (what is visible, any readable text quoted, nothing about who the people
+  are): the vision model of the desktop PC (Qwen with its image projector), `POST /chat/completions`;
+- stickers, videos and documents: nothing for now (a video's audio track could go to Whisper later).
+
+Both through the AI gateway of ferraglia (`CA_AI_BASE`, key `CA_AI_KEY`), never the PC directly. The bytes come from the
+device exactly like the API route above and stay in memory for one request: no audio or image is written anywhere.
+The result goes to `media.text` with `text_kind` (`transcript` or `description`), `text_language`, `text_model`,
+`text_at`; the Italian full-text search covers it. One column for both kinds because a reader wants "the text of this
+media" whatever it is; the API also gives it as `transcript` or `description`.
+
+Queue: media without text from the last `CA_TEXT_BACKFILL_DAYS` (30) days, **newest first, one at a time**: a live voice
+note is next, the backfill follows slowly (`CA_TEXT_PAUSE_SECONDS` after each message older than
+`CA_TEXT_LIVE_SECONDS`). The desktop PC is often asleep: a gateway that does not answer, a 5xx/429 (the desktop hook's
+503 "the home model is off") or a timeout counts nothing against the message, and the worker asks again after
+`CA_TEXT_RETRY_SECONDS` (600); it never wakes the PC. A message failing by itself (file gone at WhatsApp, refused by the
+model) gets `text_error` and is retried with a growing wait, at most `CA_TEXT_MAX_ATTEMPTS` times. Logs: message id,
+kind, seconds, number of characters, time taken, error codes; never the text.
 
 ## API (read only)
 
@@ -66,8 +89,8 @@ application `chat-archive-api` / `chat-archive-dev-api`, file `CA_API_CLIENT_FIL
 | `GET /api/v1/stats` | counts, device state |
 | `GET /api/v1/chats?q=&limit=&offset=` | chats by last message, with the lids merged into each |
 | `GET /api/v1/chats/<jid>/messages?before=&after=&limit=&offset=` | messages of a chat (a lid gives the merged chat) |
-| `GET /api/v1/search?q=&chat=&limit=` | full-text search, Italian (`websearch_to_tsquery('italian', q)`) |
-| `GET /api/v1/messages/<id>` | one message with its media metadata |
+| `GET /api/v1/search?q=&chat=&limit=` | full-text search, Italian (`websearch_to_tsquery('italian', q)`), message text and media text |
+| `GET /api/v1/messages/<id>` | one message with its media metadata, the media text and the link to the original |
 | `GET /api/v1/messages/<id>/media` | the decrypted file, fetched now through the device (one per request, never in bulk) |
 | `GET /api/v1/contacts?q=` | people (one row per person, all its raw jids) |
 | `GET /health` | no token: database and device state only |
@@ -90,6 +113,13 @@ Safe to re-run. Prints counts only.
 Backend: `DB_HOST`, `DB_NAME` (`chat_archive`), `DB_USER`, `DB_PASSWORD`, `CA_INGEST_TOKEN` (32+, shared with the
 device), `CA_OIDC_ISSUER`, `CA_API_CLIENT_FILE`, `CA_HA_WEBHOOK_BASE` + `CA_HA_WEBHOOK_ID` (logout alarm),
 `CA_ENV_LABEL`, `CA_DEVICE_STALE_SECONDS`.
+
+Media text worker: the database and device settings above, plus `CA_AI_BASE` (e.g. `http://ai_gateway:4000/v1`; empty =
+off), `CA_AI_KEY`, `CA_TRANSCRIBE_MODEL` (`whisper`; empty = no transcripts), `CA_TRANSCRIBE_LANGUAGE` (empty = detected;
+`it` is about twice as fast on short notes), `CA_VISION_MODEL` (`qwen-9b`; empty = no descriptions),
+`CA_TEXT_BACKFILL_DAYS`, `CA_TEXT_LIVE_SECONDS`, `CA_TEXT_PAUSE_SECONDS`, `CA_TEXT_IDLE_SECONDS`,
+`CA_TEXT_RETRY_SECONDS`, `CA_TEXT_DEVICE_RETRY_SECONDS`, `CA_TEXT_MAX_ATTEMPTS`, `CA_TEXT_MAX_AUDIO_SECONDS`,
+`CA_TEXT_MAX_IMAGE_BYTES`. Health: it touches `/tmp/mediatext.alive` at least every 30 s.
 
 Device: `CA_BACKEND_URL`, `CA_INGEST_TOKEN`, `CA_DATA_DIR` (`/data`), `CA_PAIRING_FILE` (`/run/pairing/current`,
 tmpfs), `CA_PAIRING_PHONE` (optional: pairing code instead of QR), `CA_HA_URL`, `CA_HA_TOKEN`, `CA_HA_EVENTS`

@@ -15,6 +15,31 @@ def load(env=None):
         # the device container: media download on demand (POST /media, same bearer as the ingest)
         "DEVICE_URL": e.get("CA_DEVICE_URL", "http://device:8090").rstrip("/"),
         "MAX_MEDIA_BYTES": int(e.get("CA_MAX_MEDIA_BYTES", str(64 * 1024 * 1024))),
+        # text of the media (worker chat_archive.mediatext): the AI gateway of ferraglia (OpenAI-compatible, the overlay
+        # network "ai" on prod) and its key for this client; empty base = the worker does nothing
+        "AI_BASE": e.get("CA_AI_BASE", "").rstrip("/"),
+        "AI_KEY": e.get("CA_AI_KEY", ""),
+        # speech to text (voice notes and other audio): model of the gateway, empty = off; language "" = detected
+        "TRANSCRIBE_MODEL": e.get("CA_TRANSCRIBE_MODEL", "whisper"),
+        "TRANSCRIBE_LANGUAGE": e.get("CA_TRANSCRIBE_LANGUAGE", ""),
+        # image descriptions: a model of the gateway that sees images, empty = off
+        "VISION_MODEL": e.get("CA_VISION_MODEL", "qwen-9b"),
+        # how far back the worker goes (days, by message time; newest first, so live messages come before the rest)
+        "TEXT_BACKFILL_DAYS": int(e.get("CA_TEXT_BACKFILL_DAYS", "30")),
+        # pause after each message older than TEXT_LIVE_SECONDS: the backfill stays slow, live messages do not wait
+        "TEXT_LIVE_SECONDS": int(e.get("CA_TEXT_LIVE_SECONDS", "3600")),
+        "TEXT_PAUSE_SECONDS": float(e.get("CA_TEXT_PAUSE_SECONDS", "20")),
+        # nothing to do: look again after this
+        "TEXT_IDLE_SECONDS": float(e.get("CA_TEXT_IDLE_SECONDS", "30")),
+        # the gateway or the desktop PC not answering (asleep, off, model server stopped): try again after this, never
+        # in a loop; the device busy or not connected: after TEXT_DEVICE_RETRY_SECONDS
+        "TEXT_RETRY_SECONDS": float(e.get("CA_TEXT_RETRY_SECONDS", "600")),
+        "TEXT_DEVICE_RETRY_SECONDS": float(e.get("CA_TEXT_DEVICE_RETRY_SECONDS", "60")),
+        # a message that fails by itself (file gone at WhatsApp, refused by the model): retried later, at most this often
+        "TEXT_MAX_ATTEMPTS": int(e.get("CA_TEXT_MAX_ATTEMPTS", "4")),
+        # longer audio is skipped (minutes of CPU on the desktop PC)
+        "TEXT_MAX_AUDIO_SECONDS": int(e.get("CA_TEXT_MAX_AUDIO_SECONDS", "900")),
+        "TEXT_MAX_IMAGE_BYTES": int(e.get("CA_TEXT_MAX_IMAGE_BYTES", str(8 * 1024 * 1024))),
         # optional Home Assistant webhook for alarms (device logged out); empty = off
         "HA_WEBHOOK_BASE": e.get("CA_HA_WEBHOOK_BASE", ""),
         "HA_WEBHOOK_ID": e.get("CA_HA_WEBHOOK_ID", ""),

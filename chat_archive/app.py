@@ -12,13 +12,11 @@ import json
 import logging
 import sys
 import time
-import urllib.error
-import urllib.request
 from datetime import UTC, datetime
 
 from flask import Flask, Response, g, jsonify, request
 
-from . import auth, db, notify, store
+from . import auth, db, media, notify, store
 from . import config as config_mod
 
 log = logging.getLogger("chat_archive")
@@ -152,7 +150,14 @@ def create_app(cfg=None):
                    CASE WHEN md.message_id IS NULL THEN NULL ELSE json_build_object(
                        'kind', md.kind, 'mime', md.mime, 'size', md.size, 'seconds', md.seconds, 'voice_note', md.ptt,
                        'file_name', md.file_name, 'downloadable', md.media_key IS NOT NULL AND md.direct_path IS NOT NULL,
-                       'stored', md.stored_path IS NOT NULL, 'transcript', md.transcript) END AS media
+                       'stored', md.stored_path IS NOT NULL,
+                       -- the text of the media (worker chat_archive.mediatext): what was said, or what the image shows
+                       'text', md.text, 'text_kind', md.text_kind, 'text_language', md.text_language,
+                       'transcript', CASE WHEN md.text_kind = 'transcript' THEN md.text END,
+                       'description', CASE WHEN md.text_kind = 'description' THEN md.text END,
+                       -- the original, fetched through the device while WhatsApp still has it
+                       'url', CASE WHEN md.media_key IS NOT NULL AND md.direct_path IS NOT NULL
+                                   THEN '/api/v1/messages/' || m.id || '/media' END) END AS media
             FROM message m
             LEFT JOIN media md ON md.message_id = m.id
             LEFT JOIN contact_view cv ON cv.jid = m.sender_jid
@@ -186,7 +191,8 @@ def create_app(cfg=None):
         with db.tx() as cur:
             canon = store.canonical(cur, chat) if chat else ""
             sql, params = message_select(
-                "m.tsv @@ websearch_to_tsquery('italian', %(q)s) AND (%(chat)s = '' OR m.chat_jid = %(chat)s)",
+                "(m.tsv @@ websearch_to_tsquery('italian', %(q)s) OR md.tsv @@ websearch_to_tsquery('italian', %(q)s))"
+                " AND (%(chat)s = '' OR m.chat_jid = %(chat)s)",
                 {"q": q, "chat": canon, "lim": limit_arg(50), "off": offset_arg()})
             cur.execute(sql, params)
             rows = cur.fetchall()
@@ -208,7 +214,7 @@ def create_app(cfg=None):
     def api_media(mid):
         """The decrypted file of a message, fetched now through the device (WhatsApp renews expired links with
         updateMediaMessage). One message per request, never in bulk; nothing is stored yet (next phase: encrypted copy
-        on the media share)."""
+        on the media share). Its link is the "url" of the media in every message the API returns."""
         with db.tx() as cur:
             cur.execute("""SELECT m.raw, md.mime, md.kind, md.size FROM message m JOIN media md ON md.message_id = m.id
                            WHERE m.id = %s AND md.media_key IS NOT NULL AND md.direct_path IS NOT NULL""", (mid,))
@@ -219,24 +225,14 @@ def create_app(cfg=None):
         if row["size"] and row["size"] > cfg["MAX_MEDIA_BYTES"]:
             results(0)
             return jsonify(error="too_big"), 413
-        req = urllib.request.Request(f"{cfg['DEVICE_URL']}/media", data=json.dumps(row["raw"]).encode(), method="POST",
-                                     headers={"Authorization": f"Bearer {cfg['INGEST_TOKEN']}",
-                                              "Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=120) as r:  # noqa: S310 - fixed internal URL
-                data = r.read(cfg["MAX_MEDIA_BYTES"] + 1)
-        except urllib.error.HTTPError as e:
-            code = {503: "device_not_connected", 429: "device_busy"}.get(e.code, "download_failed")
-            with db.tx() as cur:
-                cur.execute("UPDATE media SET fetch_error = %s WHERE message_id = %s", (code, mid))
+            data = media.fetch(cfg, row["raw"])
+        except media.FetchError as e:
+            if e.from_device:
+                with db.tx() as cur:
+                    cur.execute("UPDATE media SET fetch_error = %s WHERE message_id = %s", (e.code, mid))
             results(0)
-            return jsonify(error=code), 503 if e.code in (503, 429) else 502
-        except (urllib.error.URLError, OSError):
-            results(0)
-            return jsonify(error="device_unreachable"), 503
-        if len(data) > cfg["MAX_MEDIA_BYTES"]:
-            results(0)
-            return jsonify(error="too_big"), 413
+            return jsonify(error=e.code), 413 if e.code == "too_big" else 503 if e.transient else 502
         with db.tx() as cur:
             cur.execute("UPDATE media SET fetch_error = NULL WHERE message_id = %s", (mid,))
         results(1)

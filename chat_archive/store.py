@@ -237,6 +237,9 @@ def stats(cur):
                (SELECT count(*) FROM media) AS media,
                (SELECT count(*) FROM media WHERE kind = 'audio' AND ptt) AS voice_notes,
                (SELECT count(*) FROM media WHERE media_key IS NOT NULL AND direct_path IS NOT NULL) AS media_refs,
-               (SELECT count(*) FROM media WHERE stored_path IS NOT NULL) AS media_stored
+               (SELECT count(*) FROM media WHERE stored_path IS NOT NULL) AS media_stored,
+               (SELECT count(*) FROM media WHERE text_kind = 'transcript') AS media_transcribed,
+               (SELECT count(*) FROM media WHERE text_kind = 'description') AS media_described,
+               (SELECT count(*) FROM media WHERE text IS NULL AND text_error IS NOT NULL) AS media_text_failed
     """)
     return dict(cur.fetchone())
